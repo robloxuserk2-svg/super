@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Supermercado Nyplin</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js"></script>
+<!-- Stripe.js (client) - substitua PUBLISHABLE_KEY pelo seu publishable key da Stripe -->
+<script src="https://js.stripe.com/v3/"></script>
+<style>
+    body { font-family: Arial, sans-serif; margin: 0; padding: 0; background: #f5f5f5; }
+    header { background: #4CAF50; color: white; padding: 20px; text-align: center; }
+    h1 { margin: 0; }
+    .container { padding: 20px; }
+    .products { display: flex; flex-wrap: wrap; gap: 20px; }
+    .product { background: white; padding: 15px; border-radius: 10px; width: 220px; box-shadow: 0 2px 5px rgba(0,0,0,0.1); }
+    .product img { width: 100%; height: auto; border-radius: 5px; }
+    .barcode-input { margin-bottom: 20px; }
+    form { margin-top: 30px; }
+    input, textarea, select { width: 100%; padding: 10px; margin: 5px 0; border-radius: 5px; border: 1px solid #ccc; box-sizing: border-box; }
+    button { background: #4CAF50; color: white; padding: 10px 20px; border: none; border-radius: 5px; cursor: pointer; }
+    #login-screen { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; background: #f5f5f5; }
+    #site-content { display: none; }
+    .hidden { display: none; }
+    .admin-panel { background:#fff; padding:10px; border-radius:8px; margin-bottom:10px; }
+    .search-bar { margin-bottom: 12px; }
+</style>
+</head>
+<body>
+
+<div id="login-screen">
+    <h2>Login</h2>
+    <input type="email" id="email" placeholder="Email">
+    <input type="password" id="password" placeholder="Senha">
+    <div style="margin-top:10px">
+      <button id="login-btn">Entrar</button>
+      <button id="signup-btn">Cadastrar</button>
+    </div>
+    <p id="login-message"></p>
+</div>
+
+<div id="site-content">
+<header>
+    <h1>Supermercado Nyplin</h1>
+</header>
+
+<div class="container">
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:10px;">
+      <div class="search-bar">
+          <input id="search-input" placeholder="Pesquisar produtos...">
+          <button id="search-btn">Pesquisar</button>
+      </div>
+      <div>
+        <span id="user-info"></span>
+        <button id="logout-btn">Sair</button>
+      </div>
+    </div>
+
+    <!-- Painel admin (visível só para o email administrador) -->
+    <div id="admin-panel" class="admin-panel hidden">
+      <h3>Adicionar Produto (Apenas admin)</h3>
+      <input id="new-name" placeholder="Nome do produto">
+      <input id="new-barcode" placeholder="Código de barras">
+      <input id="new-price" placeholder="Preço (ex: 1.50)">
+      <input id="new-image" placeholder="URL da imagem">
+      <label><input type="checkbox" id="new-digital"> Produto digital</label>
+      <button id="add-product-btn">Adicionar ao catálogo</button>
+      <p id="admin-message"></p>
+    </div>
+
+    <div class="products" id="product-list"></div>
+
+    <form id="contact-form">
+        <h2>Contacte-nos</h2>
+        <input type="text" placeholder="Nome" required>
+        <input type="email" placeholder="Email" required>
+        <textarea placeholder="Mensagem" required></textarea>
+        <button type="submit">Enviar</button>
+    </form>
+</div>
+</div>
+
+<script>
+// Configurações
+const ADMIN_EMAIL = 'davideribeiro2014@gmail.com';
+const STRIPE_PUBLISHABLE_KEY = 'PUBLISHABLE_KEY'; // substitua pela sua chave pública da Stripe
+
+// Aguarda carregamento do DOM e da biblioteca Supabase
+document.addEventListener('DOMContentLoaded', async () => {
+  const supabaseUrl = 'https://qsrhqseyxzgqqkkdejxc.supabase.co';
+  const supabaseKey = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFzcmhxc2V5eHpncXFra2RlanhjIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjQ2MDUxNjgsImV4cCI6MjA4MDE4MTE2OH0.5vnSllt2GrB4q0I5NF39BQaIgSTlH-ZGeUr1ci_pVfo';
+
+  // Garantir que a lib global exista
+  if (typeof supabase === 'undefined') {
+    console.error('Supabase library não carregada.');
+    document.getElementById('login-message').innerText = 'Erro: biblioteca Supabase não carregada.';
+    return;
+  }
+
+  const supabaseClient = supabase.createClient(supabaseUrl, supabaseKey);
+
+  // Stripe
+  let stripe = null;
+  if (STRIPE_PUBLISHABLE_KEY && STRIPE_PUBLISHABLE_KEY !== 'PUBLISHABLE_KEY') {
+    stripe = Stripe(STRIPE_PUBLISHABLE_KEY);
+  }
+
+  const loginScreen = document.getElementById('login-screen');
+  const siteContent = document.getElementById('site-content');
+  const loginMessage = document.getElementById('login-message');
+  const userInfoEl = document.getElementById('user-info');
+  const adminPanel = document.getElementById('admin-panel');
+  const adminMessage = document.getElementById('admin-message');
+
+  // Carrega produtos a partir do Supabase
+  async function loadProductsFromDB() {
+    const { data, error } = await supabaseClient.from('products').select('*').order('id', { ascending: false });
+    if (error) {
+      console.warn('Erro a carregar produtos do Supabase:', error.message);
+      // fallback: lista vazia
+      return [];
+    }
+    // mapear preços para formato utilizável
+    return data.map(p => ({ id: p.id, barcode: p.barcode, name: p.name, price: p.price, image: p.image, digital: p.digital }));
+  }
+
+  async function addProductToDB(product) {
+    const { data, error } = await supabaseClient.from('products').insert(product).select().single();
+    if (error) throw error;
+    return data;
+  }
+
+  // Funções de autenticação
+  async function signUp() {
+    loginMessage.innerText = '';
+    const email = document.getElementById('email').value;
+    const password = document.getElementById('password').value;
+    if (!email || !password) { loginMessage.innerText = 'Preencha email e senha.'; return; }
+
+    const { data, error } = await supabaseClient.auth.signUp({ email, password });
+    if (error) loginMessage.innerText = error.message;
+    else loginMessage.innerText = 'Cadastro realizado! Verifique seu email.';
+  }
+
+  async function signIn() {
+    loginMessage.innerText = '';
+    const email = document.getElementById('email').value;
+    const password = document.getElementById('password').value;
+    if (!email || !password) { loginMessage.innerText = 'Preencha email e senha.'; return; }
+
+    const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
+    if (error) {
+      loginMessage.innerText = error.message;
+      return;
+    }
+
+    const user = data?.user;
+    if (!user) {
+      loginMessage.innerText = 'Falha no login: usuário não encontrado.';
+      return;
+    }
+
+    await afterLogin(user.email);
+  }
+
+  async function afterLogin(email) {
+    loginScreen.style.display = 'none';
+    siteContent.style.display = 'block';
+    userInfoEl.innerText = `Logado como: ${email}`;
+
+    // Mostrar painel admin só para o admin
+    if (email === ADMIN_EMAIL) {
+      adminPanel.classList.remove('hidden');
+    } else {
+      adminPanel.classList.add('hidden');
+    }
+
+    // Carregar e mostrar produtos
+    productsList = await loadProductsFromDB();
+    renderProducts(productsList);
+  }
+
+  // Logout
+  async function signOut() {
+    await supabaseClient.auth.signOut();
+    siteContent.style.display = 'none';
+    loginScreen.style.display = 'flex';
+    userInfoEl.innerText = '';
+  }
+
+  // Verificar sessão
+  async function checkSession() {
+    const { data } = await supabaseClient.auth.getSession();
+    if (data?.session?.user) {
+      await afterLogin(data.session.user.email);
+    }
+  }
+
+  // Expor funções para botões e globalmente quando necessário
+  document.getElementById('login-btn').addEventListener('click', signIn);
+  document.getElementById('signup-btn').addEventListener('click', signUp);
+  document.getElementById('logout-btn').addEventListener('click', signOut);
+
+  // Produtos em memória (carregados do Supabase)
+  let productsList = [];
+
+  // Renderização dos produtos
+  function renderProducts(list) {
+    const productList = document.getElementById('product-list');
+    productList.innerHTML = '';
+    list.forEach(product => {
+      const productDiv = document.createElement('div');
+      productDiv.classList.add('product');
+      const priceDisplay = typeof product.price === 'number' ? product.price.toFixed(2) + '€' : product.price + '€';
+      productDiv.innerHTML = `
+            <img src="${product.image || 'https://via.placeholder.com/200?text=Sem+imagem'}" alt="${product.name}">
+            <h3>${product.name}</h3>
+            <p>${priceDisplay}</p>
+            ${product.digital ? `<button onclick=\"buyProduct(${product.id})\">Comprar (digital)</button>` : `<button onclick=\"buyProduct(${product.id})\">Comprar</button>`}
+        `;
+      productList.appendChild(productDiv);
+    });
+  }
+
+  // Pesquisa
+  document.getElementById('search-btn').addEventListener('click', () => {
+    const q = document.getElementById('search-input').value.toLowerCase().trim();
+    const filtered = productsList.filter(p => p.name.toLowerCase().includes(q) || (p.barcode || '').includes(q));
+    renderProducts(filtered);
+  });
+
+  // Adicionar produto (apenas admin) - usa Supabase
+  document.getElementById('add-product-btn').addEventListener('click', async () => {
+    adminMessage.innerText = '';
+    const name = document.getElementById('new-name').value.trim();
+    const barcode = document.getElementById('new-barcode').value.trim();
+    const priceRaw = document.getElementById('new-price').value.trim();
+    const image = document.getElementById('new-image').value.trim();
+    const digital = document.getElementById('new-digital').checked;
+
+    if (!name || !barcode || !priceRaw) { adminMessage.innerText = 'Preencha nome, código de barras e preço.'; return; }
+    const price = parseFloat(priceRaw.replace(',', '.'));
+    if (Number.isNaN(price)) { adminMessage.innerText = 'Preço inválido.'; return; }
+
+    // Verificar usuário actual é admin
+    const { data } = await supabaseClient.auth.getUser();
+    const user = data?.user;
+    if (!user || user.email !== ADMIN_EMAIL) { adminMessage.innerText = 'Apenas o administrador pode adicionar produtos.'; return; }
+
+    try {
+      const newProduct = await addProductToDB({ name, barcode, price, image, digital });
+      productsList.unshift(newProduct);
+      renderProducts(productsList);
+      adminMessage.innerText = 'Produto adicionado com sucesso.';
+      // limpar campos
+      document.getElementById('new-name').value = '';
+      document.getElementById('new-barcode').value = '';
+      document.getElementById('new-price').value = '';
+      document.getElementById('new-image').value = '';
+      document.getElementById('new-digital').checked = false;
+    } catch (err) {
+      console.error('Erro ao adicionar produto:', err);
+      adminMessage.innerText = err.message || 'Erro ao adicionar produto.';
+    }
+  });
+
+  // Compra: iniciar Checkout Stripe (precisa de endpoint servidor que cria Session)
+  async function buyProduct(productId) {
+    const product = productsList.find(p => p.id === productId);
+    if (!product) { alert('Produto não encontrado.'); return; }
+
+    // Se stripe não estiver configurado, apenas mostrar mensagem
+    if (!stripe) {
+      alert('Stripe não configurado no frontend. Para testar pagamentos, configure STRIPE_PUBLISHABLE_KEY.');
+      return;
+    }
+
+    // Aqui chamamos um endpoint do seu servidor que cria uma Stripe Checkout Session
+    // O endpoint deve usar a chave secreta da Stripe e retornar { sessionId }
+    try {
+      const res = await fetch('/create-checkout-session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ productId })
+      });
+      const json = await res.json();
+      if (json.sessionId) {
+        const { error } = await stripe.redirectToCheckout({ sessionId: json.sessionId });
+        if (error) console.error('Stripe redirect error', error);
+      } else {
+        console.error('Resposta inválida do servidor', json);
+        alert('Erro ao iniciar pagamento. Veja console para detalhes.');
+      }
+    } catch (err) {
+      console.error('Erro a contactar servidor de checkout:', err);
+      alert('Erro ao iniciar pagamento. Veja console.');
+    }
+  }
+
+  // Expor buyProduct globalmente (função usada nos botões dinamicamente criados)
+  window.buyProduct = buyProduct;
+
+  // Contact form
+  document.getElementById('contact-form').addEventListener('submit', function(e) {
+    e.preventDefault();
+    alert('Mensagem enviada para contacto@nyplinempresa.com');
+    this.reset();
+  });
+
+  // Carregar inicialmente (caso já esteja logado ou após login)
+  checkSession();
+
+});
+</script>
+
+</body>
+</html>
